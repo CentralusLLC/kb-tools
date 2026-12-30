@@ -60,6 +60,20 @@ Command-line flags override the environment.
 | `DEVENV_FORWARDER_IMAGE` | Image of the preview forwarder containers | `alpine/socat:1.8.0.3` | no |
 | `DEVENV_DATA` | State, logs and build contexts inside the manager container | `/data` | no |
 | `DEVENV_PUBKEY` | Fallback SSH public key for projects created without one | `/data/keys/paperclip.pub` (optional) | no |
-| `DEVENV_MEMORY` / `DEVENV_CPUS` / `DEVENV_PIDS` | Per-container limits | `8g` / `6` / `4096` | no |
+| `DEVENV_MEMORY` / `DEVENV_CPUS` / `DEVENV_PIDS` | Per-container limits, unless the project has its own (below) | `8g` / `6` / `4096` | no |
 | `DEVENV_SWAP_WAIT` | Seconds a rebuild waits for agent sessions to end | `21600` | no |
 | `--host` / `--port` | Where the manager listens inside its container | `127.0.0.1` / `8780` (the image passes `--host 0.0.0.0`) | no |
+
+### Per-project settings (`project-settings.toml`)
+
+Optional file in `DEVENV_DATA` (`<stack-folder>/data/` on the host), edited only by the host's admin; no
+MCP tool can change it. Each project has a `[projects.<name>]` table. Copy
+[`devenv/project-settings.example.toml`](../../devenv/project-settings.example.toml) to start; the rules and
+how to apply a change are in
+[Agent dev environments](agent-dev-environments.md#per-project-settings-host-admin-only).
+
+| Setting | Purpose | Default | Secret? |
+| --- | --- | --- | --- |
+| `memory` / `cpus` / `pids` | Limits for this project | `DEVENV_MEMORY` / `DEVENV_CPUS` / `DEVENV_PIDS` | no |
+| `devices` | Host devices by CDI name, for example `["nvidia.com/gpu=all"]` | none | no |
+| `folders` (`host`, `container`, `read_only`) | Extra host folders | none; `read_only` is `true` | no |

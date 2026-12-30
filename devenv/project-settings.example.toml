@@ -1,0 +1,23 @@
+# Per-project container settings, for the host's admin only. Copy to
+# <stack-folder>/data/project-settings.toml and edit; the values here are examples.
+# Changes apply when a project's container is created or rebuilt, not before.
+# See docs/environments/agent-dev-environments.md ("Per-project settings").
+
+[projects.example]
+# Limits; any that is left out uses DEVENV_MEMORY, DEVENV_CPUS or DEVENV_PIDS.
+memory = "32g"
+cpus = 12
+pids = 8192
+# Host devices by CDI name, for example every NVIDIA graphics chip.
+devices = ["nvidia.com/gpu=all"]
+
+# Extra host folders, one table each. read_only is true unless set to false.
+[[projects.example.folders]]
+host = "/srv/example/assets"
+container = "/mnt/assets"
+read_only = false
+
+[[projects.example.folders]]
+host = "/srv/example/reference"
+container = "/mnt/reference"
+read_only = true

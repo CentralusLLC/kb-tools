@@ -29,6 +29,7 @@ who use the product: what changed for them, not how it was built.
 - [0010-11] `kb check` scans tracked files for secrets (errors) and private or tailnet addresses (warnings), with an optional deny list outside the repository (`KB_SCAN_DENYLIST`) for organisation-specific names.
 - [0010-15] `kb scaffold --tools-only` upgrades a project's `tools/kb` to the installed version's and adds a missing `tools/kb.conf`; the add-on guide has an upgrade section.
 - [0010-18] devenv previews: `devenv_expose` / `devenv_unexpose` publish an app port from a dev environment so people can test it (host ports from `DEVENV_PREVIEW_PORTS`), and rebuilds no longer wait for servers an agent left running.
+- [0010-19] The host's admin can give a project's dev container its own memory, CPU and process limits, access to a graphics chip (CDI devices) and extra host folders, in `project-settings.toml`. Agents see the settings in `devenv_status` but can't change them.
 - [0010-12] kb-tools is MIT-licensed (`LICENSE`, package metadata and the image's `org.opencontainers.image.licenses` label). Third-party licences are listed in `docs/architecture/third-party-licences.md`; projects created with `kb scaffold` choose their own licence.
 - [0010-16] Every new project's knowledge base routes document ingestion, source requests and research to the ingesting agent (for example a Librarian): `docs/process/sources-and-research.md` and an `AGENTS.md` section in the scaffold template, and add-on guide steps to give that agent a checkout of each project.
 - [0013-01] `kb work set ID STATUS --pr URL` records the pull request that delivers an item, and `--github`, `--jira` and `--paperclip` record tracker links (also on the `kb_work_set` MCP tool). `kb check` warns about `backlog`, `todo` or `in_review` items whose pull request is merged, read from the local git history.
@@ -55,6 +56,7 @@ who use the product: what changed for them, not how it was built.
 - [0010-15] `kb scaffold` records the ref kb-tools was installed from in `tools/kb.conf` (for example `dev`), instead of always `main`.
 - [0010-15] The `kb check` scan skips untracked files in Paperclip's `.paperclip-runtime/` folder (a file committed there is still scanned), so agent workspaces no longer get a warning; the docs now say untracked, not ignored files are scanned.
 - [0010-17] `docker build --target test` runs the whole test suite again: the test stage installs git and copies `bin/`. The runtime image is unchanged. The suite also passes under `docker run -u` with a uid that has no `/etc/passwd` entry, and `tools/kb` no longer prints `id: cannot find name` there.
+- [0010-19] A devenv rebuild whose new container doesn't start puts the previous container back, instead of leaving the project without one.
 
 ## Deprecated
 
