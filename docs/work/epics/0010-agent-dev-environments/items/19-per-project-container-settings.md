@@ -5,13 +5,13 @@ epic: "0010"
 title: "Per-project limits, devices and host folders"
 description: "The host's admin can give a project's dev container its own limits, CDI devices such as a graphics chip, and extra host folders, in a file that no MCP tool can change."
 tags: [work-item]
-status: draft
+status: stable
 kind: story
-work_status: in_review
+work_status: done
 priority: medium
 depends_on: []
 links: 
-  github: ""
+  github: "#10"
   jira: ""
   paperclip: "CEN-235"
 generated: 
