@@ -17,6 +17,10 @@ environment**. See epic 0010 in `docs/work/` and `docs/environments/agent-dev-en
   git, tar, node and the `claude` CLI.
 - Runs one container per project with sshd on `DEVENV_HOST_IP:<port>` (a port in `DEVENV_PORTS`), a
   persistent home volume, a stable host-key volume, and memory, CPU and pids limits.
+- **Per-project settings:** the host's admin can give a named project its own limits, CDI devices
+  (a graphics chip) and extra host folders in `data/project-settings.toml` (see
+  `project-settings.example.toml`). No MCP tool can change them; `devenv_status` shows them. A bad
+  setting, or a missing device or folder, is reported and the project keeps its container.
 - Exposes MCP tools behind a bearer token: `devenv_status` (read), `devenv_create`,
   `devenv_rebuild`, `devenv_install` (system packages; approval in Paperclip), `devenv_expose` /
   `devenv_unexpose` (previews), `devenv_stop`, and `devenv_delete` (destructive).

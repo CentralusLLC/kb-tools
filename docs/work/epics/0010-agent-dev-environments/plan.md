@@ -62,6 +62,8 @@ configurable → 0010-10 purge with a single history rewrite → 0010-12 license
    are done.
 4. kb CLI in project dev containers (0010-14, CEN-23): built as option a with a full install
    (board, 2026-11-12); gameworld adopts it next.
+5. Per-project limits, devices and host folders (0010-19, CEN-235): an admin-only file, checked and
+   tried in a throwaway container before the running one is replaced.
 
 ## kb CLI in project dev containers (0010-14)
 

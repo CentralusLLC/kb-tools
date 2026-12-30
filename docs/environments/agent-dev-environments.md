@@ -86,6 +86,90 @@ System packages: preferably a pull request to `.devcontainer/` followed by `deve
 the review is the approval; `devenv_install` (approval card) for urgent needs, persisted for
 rebuilds.
 
+## Per-project settings (host admin only)
+
+By default every dev container gets the same limits (`DEVENV_MEMORY`, `DEVENV_CPUS`, `DEVENV_PIDS`), no
+devices and no host folders. The host's admin can change that for a named project in
+`<stack-folder>/data/project-settings.toml`. Start from
+[`devenv/project-settings.example.toml`](../../devenv/project-settings.example.toml):
+
+```toml
+[projects.example]
+memory = "32g"
+cpus = 12
+pids = 8192
+devices = ["nvidia.com/gpu=all"]
+
+[[projects.example.folders]]
+host = "/srv/example/assets"
+container = "/mnt/assets"
+read_only = false
+```
+
+| Setting | Meaning | When left out |
+| --- | --- | --- |
+| `memory`, `cpus`, `pids` | The project's limits (text such as `"32g"`; a number; a whole number). Unlimited is refused | The global limit |
+| `devices` | Host devices by [CDI](https://docs.docker.com/reference/cli/dockerd/#cdi-devices) name; plain `/dev/...` paths are refused | None |
+| `folders` | Extra host folders: `host` and `container` are absolute paths, `read_only` is true or false | None; `read_only` is true |
+
+**Agents can see these settings but not change them.** No MCP tool writes the file or takes such a
+value, and the manager never writes it. `devenv_status(project)` shows `applied_settings` (the running
+container) and `settings_on_next_rebuild` (the file now, or why it is refused).
+
+**What is refused**, with a message that names the setting:
+
+- a file that is not valid TOML, a setting outside `[projects.<name>]`, or an invalid project name: this
+  stops creates and rebuilds of every project until it is fixed;
+- in a project's section, an unknown setting or a bad value: this stops only that project;
+- a container path that covers or is inside the home volume (`/home/agent`), `/etc` (host keys,
+  authorized keys), `/run` (Docker socket) or another system directory. Use `/mnt/<name>`;
+- a host path that covers or is inside a system directory, Docker's storage (every project's
+  volumes), the manager's data folder or the Docker socket;
+- a host folder inside another one that any project can write to: an agent could replace the inner
+  folder with a link to somewhere else on the host.
+
+**The running container is safe from a bad setting.** The file is checked when a create or rebuild is
+requested, before the build, and again before the swap. The manager then starts a throwaway container
+with the project's settings; a missing folder or device fails there, is named in the error, and the
+project's container is not touched. During the swap the previous container is set aside as
+`devenv-PROJECT.previous`, and put back if the new one doesn't start.
+
+### Applying a change
+
+1. Edit the file. It must be readable by the `agentdev` account, and only an admin should be able to edit it.
+2. Have `devenv_status(project)` called and check `settings_on_next_rebuild`.
+3. Have `devenv_rebuild(project)` called (approval card). Running containers never change by themselves,
+   and the manager needs no restart.
+4. Check that `applied_settings` in `devenv_status` shows the new values.
+
+To undo, remove the setting (or the project's whole section) and rebuild. Files in a host folder stay
+where they are. Remove a project's section when you delete the project: a later project created with
+the same name would get the same access.
+
+### Before you share a graphics chip
+
+- The host needs a CDI specification, for example from
+  `sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml` (repeat after a driver update), and
+  `nvidia-ctk cdi list` must show the name used in the file.
+- Docker Engine 28.3.0 and later enable CDI by default; earlier versions need
+  `"features": {"cdi": true}` in the daemon's `daemon.json`. For rootless Docker that is
+  `~agentdev/.config/docker/daemon.json`.
+- Rootless Docker may not see the default folder
+  ([moby #47676](https://github.com/moby/moby/issues/47676)). If the device is not found, put the
+  specification in a folder `agentdev` can read and name it in `cdi-spec-dirs` in the same `daemon.json`.
+- Restarting that Docker daemon to apply `daemon.json` interrupts every dev container; do it when no agent is working.
+
+### Before you share a folder
+
+- **Permissions:** with rootless Docker the container's `agent` user is a subordinate uid on the host,
+  not `agentdev`. The host uid is the start of `agentdev`'s range in `/etc/subuid`, plus
+  `id -u agent` in the container, minus 1. Give that uid access to the folder (on a NAS, also in the
+  export's user mapping). The manager never changes ownership.
+- **Network storage:** when the NAS is not mounted, its mount point is an empty local folder that
+  still exists, so nothing fails and files land on the local disk. Name a folder *inside* the mount,
+  which is missing while the NAS is not mounted, so the rebuild reports it.
+- Every agent on the project gets this access, and a writable folder has no undo: back it up.
+
 ## Previews: letting people test what an agent built
 
 An agent starts its server inside the dev container, bound to `0.0.0.0`, and calls
@@ -130,8 +214,27 @@ sudo cat <stack-folder>/data/logs/<project>.log                              # b
 sudo cat <stack-folder>/data/state.json                                      # ports, status, installs
 ```
 
-Update the manager: copy `devenv/` to the stack folder (keeping `data/` and `.env`), then
-`docker compose up -d --build`. After changing the published address or ports, check both
+**Update the manager without disturbing dev containers.** They are not part of its compose stack, so
+recreating the manager leaves them running, with their open sessions:
+
+1. Check with `devenv_status` that no project is `queued`, `building`, `waiting for agent sessions to end`
+   or `starting`: that work runs inside the manager and would be lost.
+2. Keep a way back: `$A docker tag kb-devenv:latest kb-devenv:previous`, and copy the stack folder's
+   `compose.yaml`.
+3. Copy `devenv/` to the stack folder, keeping `data/` and `.env`.
+4. `$A docker compose --project-directory <stack-folder> up -d --build`. Don't restart
+   the Docker daemon.
+5. `$A docker ps` shows the manager as new and the dev containers with their old uptime.
+
+To go back: restore `compose.yaml`, run `$A docker tag kb-devenv:previous kb-devenv:latest`, then
+`$A docker compose --project-directory <stack-folder> up -d --no-build`. An older manager ignores
+`project-settings.toml`; containers keep their settings until they are next rebuilt.
+
+If the manager stopped in the middle of a swap, a project may have only a stopped
+`devenv-PROJECT.previous`. Put it back with `$A docker rename devenv-PROJECT.previous devenv-PROJECT`
+and `$A docker start devenv-PROJECT`.
+
+After changing the published address or ports, check both
 the manager connection and each project's SSH environment in Paperclip.
 
 A project created without its own key uses the shared fallback key (`DEVENV_PUBKEY`). Give it

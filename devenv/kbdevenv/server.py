@@ -24,6 +24,9 @@ Environment:
                     (default 24100-24199)
   DEVENV_FORWARDER_IMAGE  image of the preview forwarders (default alpine/socat:1.8.0.3)
   DEVENV_MEMORY / DEVENV_CPUS / DEVENV_PIDS   container limits (default 8g / 6 / 4096)
+
+Per-project limits, devices and extra host folders come from project-settings.toml in
+DEVENV_DATA, which only the host's admin edits (see project_settings.py).
 """
 
 from __future__ import annotations
@@ -32,6 +35,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import tarfile
 import tempfile
@@ -40,6 +44,9 @@ import time
 from datetime import datetime, timezone
 from importlib import resources
 from pathlib import Path
+
+from kbdevenv import project_settings
+from kbdevenv.project_settings import Settings, SettingsError
 
 DEFAULT_HOST_IP = "127.0.0.1"
 DEFAULT_PORTS = "24000-24099"
@@ -64,6 +71,7 @@ CONTEXT_EXCLUDES = (".git", "node_modules", ".venv", "venv", "__pycache__", ".py
                     ".mypy_cache", ".ruff_cache", ".dart_tool")
 SWAP_WAIT = int(os.environ.get("DEVENV_SWAP_WAIT", str(6 * 3600)))  # seconds to wait for agent sessions to end
 _lock = threading.RLock()
+_swap_lock = threading.Lock()  # one container swap at a time, so two rebuilds cannot undo each other
 SSH_SESSION = r"^sshd(-session)?: agent"  # pgrep pattern for an open agent SSH session
 
 
@@ -218,14 +226,107 @@ def _build(project: str, entry: dict, log: Path, workspace: str | None) -> str:
     return f"{source} from {origin}" if origin else source
 
 
-def _start(project: str, entry: dict, log: Path) -> None:
-    name = f"devenv-{project}"
+def _protected_sources() -> tuple[str, ...]:
+    """Host paths only Docker knows: its storage (every project's home and host-key volumes) and
+    what the manager itself mounts (its data folder and the Docker socket)."""
+    root = _run(["docker", "info", "--format", "{{.DockerRootDir}}"]).stdout.strip()
+    mounts = json.loads(_run(["docker", "inspect", "--format", "{{json .Mounts}}", socket.gethostname()]).stdout)
+    paths = (root, *(m.get("Source", "") for m in mounts or []))
+    if not root.startswith("/") or len(paths) < 2:
+        raise RuntimeError("Docker did not report its storage and the manager's own folders")
+    return tuple(os.path.normpath(p) for p in paths if p.startswith("/"))
+
+
+def _settings(project: str) -> Settings:
+    """What the admin's settings file gives this project (the defaults when it has no entry).
+    Raises SettingsError for anything that must be refused."""
+    settings = project_settings.parse(project_settings.read_file(DATA / project_settings.FILE_NAME), project, LIMITS)
+    if settings.folders:
+        try:
+            protected = _protected_sources()
+        except Exception as error:  # never skip the check
+            raise SettingsError(f"cannot check the folders of {project} against protected host paths: {error}") from error
+        for folder in settings.folders:
+            project_settings.check_source(folder.host, protected)
+    return settings
+
+
+def _explain(error: Exception, settings: Settings) -> str:
+    """Name the missing device or folder when Docker refuses the project's settings."""
+    text = str(error)
+    if "bind source path does not exist" in text:
+        # The longest match, so that /srv/a is not blamed for a missing /srv/a-b.
+        named = [f.host for f in settings.folders if f"does not exist: {f.host}" in text]
+        return f"folder {max(named, key=len) if named else '(see below)'} does not exist on the host: {text}"
+    if "CDI" in text or 'driver "cdi"' in text:
+        named = [d for d in settings.devices if d in text] or settings.devices
+        return f"device {', '.join(named)} is not available on the host: {text}"
+    return text
+
+
+def _check_on_host(project: str, settings: Settings, log: Path) -> None:
+    """Start a throwaway container with the project's settings, so a missing device or folder, or
+    an impossible limit, is found while the project's own container is still running."""
+    if not settings.from_file:
+        return
+    name = f"devenv-{project}.check"
     subprocess.run(["docker", "rm", "-f", name], capture_output=True)
-    memory, cpus, pids = LIMITS
+    try:
+        _run(["docker", "run", "--rm", "--name", name, "--network", "none", "--entrypoint", "true",
+              *settings.run_args(), f"devenv-{project}:latest"], log, timeout=300)
+    except Exception as error:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+        raise RuntimeError(f"the settings for {project} do not work on this host: {_explain(error, settings)}"
+                           "; the project's container was not touched") from error
+
+
+def _container_running(name: str) -> bool | None:
+    """True or False for an existing container, None when there is none."""
+    result = subprocess.run(["docker", "inspect", "--type", "container", "--format", "{{.State.Running}}", name],
+                            capture_output=True, text=True)
+    return result.stdout.strip() == "true" if result.returncode == 0 else None
+
+
+def _start(project: str, entry: dict, log: Path) -> None:
+    """Swap in a container of the new image. The previous one is set aside, not removed, until the
+    new one answers; on any failure it is put back."""
+    with _swap_lock:
+        settings = _settings(project)  # read again: the file may have changed during the build
+        _check_on_host(project, settings, log)
+        name = f"devenv-{project}"
+        previous = f"{name}.previous"  # project names have no dots, so this is never another project's
+        running = _container_running(name)
+        if running is not None:
+            subprocess.run(["docker", "rm", "-f", previous], capture_output=True)
+        # else: a `previous` left by a manager that stopped halfway is still the fallback
+        try:
+            if running is not None:
+                _run(["docker", "stop", name], log)
+                _run(["docker", "rename", name, previous], log)
+            _run_container(project, entry, settings, log)
+        except Exception as error:
+            message = _explain(error, settings)
+            set_aside = _container_running(previous) is not None
+            if set_aside:
+                subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+                subprocess.run(["docker", "rename", previous, name], capture_output=True)
+            if set_aside or running is not None:  # not on a first start: there is nothing to restore
+                if running is not False:  # one that was stopped before stays stopped
+                    subprocess.run(["docker", "start", name], capture_output=True)
+                restored = _container_running(name) is (running is not False)
+                message += ("; the previous container was restored" if restored else
+                            f"; restoring the previous container failed, look for {name} or {previous} on the host")
+            raise RuntimeError(message) from error
+        subprocess.run(["docker", "rm", "-f", previous], capture_output=True)
+        _update(project, applied_settings=settings.describe())
+
+
+def _run_container(project: str, entry: dict, settings: Settings, log: Path) -> None:
+    name = f"devenv-{project}"
     _run(["docker", "run", "-d", "--name", name, "--restart", "unless-stopped",
           "--hostname", name, "-p", f"{HOST_IP}:{entry['port']}:22",
           "-v", f"{name}-home:/home/agent", "-v", f"{name}-hostkeys:/etc/devenv/hostkeys",
-          "--memory", memory, "--cpus", cpus, "--pids-limit", pids,
+          *settings.run_args(),
           "--label", "devenv.project=" + project, f"devenv-{project}:latest"], log)
     for _ in range(30):
         result = subprocess.run(["docker", "exec", name, "cat", "/etc/devenv/hostkeys/ssh_host_ed25519_key.pub"],
@@ -342,6 +443,7 @@ def _provision(project: str, workspace: str | None = None) -> None:
     entry = _load()["projects"][project]
     _update(project, status="building", error="", updated_at=_now())
     try:
+        _settings(project)  # refuse bad settings before a long build
         built_from = _build(project, entry, log, workspace)
         _wait_idle(project, log)
         _update(project, status="starting", built_from=built_from)
@@ -394,7 +496,10 @@ def build_server(host: str, port: int):
     @mcp.tool(annotations=read)
     def devenv_status(project: str = "") -> str:
         """Status of one project's dev environment (or all): build state, port, error, and the
-        Paperclip SSH environment settings once running. Tail of the build log on failure."""
+        Paperclip SSH environment settings once running. Tail of the build log on failure.
+        applied_settings are the limits, devices and extra folders of the running container;
+        settings_on_next_rebuild is what the host's settings file gives it next. Only the host's
+        admin can change them."""
         state = _load()["projects"]
         if project:
             name = check_name(project)
@@ -402,6 +507,11 @@ def build_server(host: str, port: int):
                 return f"no dev environment for {name}"
             entry = state[name]
             out = {**entry, "paperclip_environment": _paperclip_settings(entry)}
+            out.setdefault("applied_settings", "not recorded yet; recorded at the next rebuild")
+            try:
+                out["settings_on_next_rebuild"] = _settings(name).describe()
+            except SettingsError as error:
+                out["settings_on_next_rebuild"] = {"error": str(error)}
             log = LOGS / f"{name}.log"
             if entry.get("status") == "failed" and log.exists():
                 out["log_tail"] = log.read_text()[-3000:]
@@ -420,6 +530,10 @@ def build_server(host: str, port: int):
         public_key = " ".join(public_key.split())
         if not PUBLIC_KEY.match(public_key):
             return "error: public_key must be one OpenSSH public key line (ssh-ed25519 ... recommended)"
+        try:
+            _settings(name)
+        except SettingsError as error:
+            return f"error: {error}"
         with _lock:
             state = _load()
             if name in state["projects"]:
@@ -442,6 +556,10 @@ def build_server(host: str, port: int):
         name = check_name(project)
         if name not in _load()["projects"]:
             return f"no dev environment for {name}"
+        try:
+            _settings(name)
+        except SettingsError as error:
+            return f"error: {error}. The running container is unchanged"
         target = None if default_image else workspace.strip()
         if target is not None:
             try:
@@ -523,7 +641,7 @@ def build_server(host: str, port: int):
         name = check_name(project)
         for preview in (_load()["projects"].get(name, {}).get("previews") or {}):
             subprocess.run(["docker", "rm", "-f", f"devenv-{name}-preview-{preview}"], capture_output=True)
-        for cmd in (["docker", "rm", "-f", f"devenv-{name}"],
+        for cmd in (["docker", "rm", "-f", f"devenv-{name}", f"devenv-{name}.previous"],
                     ["docker", "rmi", f"devenv-{name}:latest", f"devenv-{name}-base:latest"]):
             subprocess.run(cmd, capture_output=True)
         subprocess.run(["docker", "volume", "rm", f"devenv-{name}-hostkeys"], capture_output=True)
