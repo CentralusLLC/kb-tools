@@ -48,7 +48,9 @@ Command-line flags override the environment.
 ## devenv manager (`devenv/`)
 
 `devenv/compose.yaml` reads every value from the untracked `devenv/.env`; copy
-[`devenv/.env.example`](../../devenv/.env.example) to start.
+[`devenv/.env.example`](../../devenv/.env.example) to start. A missing or empty setting gets its default
+without a warning (except `DEVENV_TOKEN`), so check `.env` before
+[upgrading the manager](agent-dev-environments.md#upgrading-the-manager).
 
 | Setting | Purpose | Default | Secret? |
 | --- | --- | --- | --- |

@@ -28,6 +28,12 @@ environment**. See epic 0010 in `docs/work/` and `docs/environments/agent-dev-en
 Deploy: copy `.env.example` to `.env` (git-ignored), fill it in, then `docker compose up -d --build`.
 Every setting is listed in `docs/environments/configuration.md`.
 
+Upgrade: **check `.env` first.** It must set `DEVENV_HOST_IP`, `DEVENV_MANAGER_PORT`, `DEVENV_PORTS` and
+`DEVENV_PREVIEW_PORTS` to the values the installation already uses. For a missing one, the default in
+`compose.yaml` applies without a warning, so the address or ports can change and Paperclip can lose the
+manager. Follow "Upgrading the manager" in `docs/environments/agent-dev-environments.md`: it has the
+checks before and after starting, and the way back.
+
 Runs as the isolated `agentdev` account (its own rootless Docker), so agents' builds cannot
 reach Paperclip, its database or its secrets.
 

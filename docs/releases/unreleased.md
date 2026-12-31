@@ -48,6 +48,7 @@ who use the product: what changed for them, not how it was built.
 - [0010-13] Every deployment-specific value is a setting with a neutral default: `kb serve` reads `KB_MCP_HOST` (default `127.0.0.1`), `KB_MCP_PORT`, `KB_REPOS_ROOT` and `KB_ALLOWED_ROOTS`; the devenv manager's compose file takes all its values from an untracked `.env` (see `devenv/.env.example`), with the new `DEVENV_MANAGER_PORT`.
 - [0010-13] MCP tool failures (unknown repository, a command that exits non-zero) are now reported as tool errors, and name the repositories the server can see. Absolute `repo` paths must be under `KB_REPOS_ROOT` or an allowed root.
 
+- [0010-20] Upgrade steps for the devenv manager: check the address and ports in `.env` first, because missing ones silently get the defaults; how to check the result before and after starting; and which id must own a shared host folder.
 - [0012-01] Contributing: work pull requests now target `dev`, where Chief merges them; `main` is the release branch, changed only by board-approved release pull requests.
 
 ## Fixed
