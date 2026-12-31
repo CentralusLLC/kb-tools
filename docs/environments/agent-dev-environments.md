@@ -161,10 +161,17 @@ the same name would get the same access.
 
 ### Before you share a folder
 
-- **Permissions:** with rootless Docker the container's `agent` user is a subordinate uid on the host,
-  not `agentdev`. The host uid is the start of `agentdev`'s range in `/etc/subuid`, plus
-  `id -u agent` in the container, minus 1. Give that uid access to the folder (on a NAS, also in the
-  export's user mapping). The manager never changes ownership.
+- **Owner:** the folder's owner must match the id of `agent` in that project's container. The id is
+  1000 if that is free in the base image, otherwise the next free one (1001 on `node` images, whose
+  `node` user has 1000). Look it up with `$A docker exec devenv-PROJECT id -u agent` (`$A` as in
+  [Operations](#operations)).
+- **The same owner, seen from the host:** with rootless Docker the container's `agent` user is a
+  subordinate uid on the host, not `agentdev`. The host uid is the start of `agentdev`'s range in
+  `/etc/subuid`, plus the id in the container, minus 1. Make that uid the folder's owner (on a NAS, also
+  in the export's user mapping). The manager never changes ownership.
+- **Check it** once the folder is shared: `$A docker exec devenv-PROJECT stat -c %u /mnt/<name>` must
+  print the same id as `id -u agent`. Check again whenever the project's base image changes: the id can
+  change with it, and the agent then loses access to the folder.
 - **Network storage:** when the NAS is not mounted, its mount point is an empty local folder that
   still exists, so nothing fails and files land on the local disk. Name a folder *inside* the mount,
   which is missing while the NAS is not mounted, so the rebuild reports it.
@@ -199,7 +206,7 @@ Debian trixie ships 10.0p1).
 1. Create the `agentdev` account with rootless Docker, and copy `devenv/` to a stack folder in
    it (for example `~agentdev/stacks/devenv`).
 2. Copy `devenv/.env.example` to `.env` there and fill in `DEVENV_TOKEN`, `DEVENV_HOST_IP`,
-   `DEVENV_MANAGER_PORT` and `DEVENV_PORTS` ([Configuration](configuration.md#devenv-manager-devenv)).
+   `DEVENV_MANAGER_PORT`, `DEVENV_PORTS` and `DEVENV_PREVIEW_PORTS` ([Configuration](configuration.md#devenv-manager-devenv)).
    `.env` is git-ignored; keep the token in Paperclip secrets too.
 3. `docker compose up -d --build` as `agentdev`.
 
@@ -214,17 +221,61 @@ sudo cat <stack-folder>/data/logs/<project>.log                              # b
 sudo cat <stack-folder>/data/state.json                                      # ports, status, installs
 ```
 
-**Update the manager without disturbing dev containers.** They are not part of its compose stack, so
-recreating the manager leaves them running, with their open sessions:
+### Upgrading the manager
 
-1. Check with `devenv_status` that no project is `queued`, `building`, `waiting for agent sessions to end`
-   or `starting`: that work runs inside the manager and would be lost.
-2. Keep a way back: `$A docker tag kb-devenv:latest kb-devenv:previous`, and copy the stack folder's
+Dev containers are not part of the manager's compose stack, so recreating the manager leaves them
+running, with their open sessions. The commands use `$A` from above.
+
+1. **Check that no work is running.** `devenv_status` must show no project as `queued`, `building`,
+   `waiting for agent sessions to end` or `starting`: that work runs inside the manager and would be lost.
+2. **Check `.env` before copying anything.** It must set these four, with the values the installation
+   already uses:
+
+   | Setting | If it is missing or empty, `compose.yaml` uses |
+   | --- | --- |
+   | `DEVENV_HOST_IP` | `127.0.0.1` |
+   | `DEVENV_MANAGER_PORT` | `8780` |
+   | `DEVENV_PORTS` | `24000-24099` |
+   | `DEVENV_PREVIEW_PORTS` | `24100-24199` |
+
+   Nothing warns you about a missing one (only `DEVENV_TOKEN` is required). The manager then moves to the
+   default address or port, where Paperclip may not reach it. Running dev containers stay where they are,
+   but a rebuilt one moves to the default address (it keeps its port), and new ones and new previews get the
+   default address and port ranges. An `.env` from an older version may hold only the token. Read the
+   current values from the running installation:
+
+   ```sh
+   $A docker compose --project-directory <stack-folder> ps manager      # PORTS: <host-ip>:<manager-port>->8780/tcp
+   $A docker compose --project-directory <stack-folder> exec -T manager env \
+     | grep -E '^DEVENV_(HOST_IP|PORTS|PREVIEW_PORTS)='
+   $A docker ps --filter label=devenv.project                           # ports in use, and uptimes to compare later
+   ```
+
+   If the running manager doesn't list a setting, it is using its built-in default or is older than the setting.
+   For a new port range, choose one that is free on the host and doesn't overlap the others.
+3. **Keep a way back:** `$A docker tag kb-devenv:latest kb-devenv:previous`, and copy the stack folder's
    `compose.yaml`.
-3. Copy `devenv/` to the stack folder, keeping `data/` and `.env`.
-4. `$A docker compose --project-directory <stack-folder> up -d --build`. Don't restart
+4. **Copy `devenv/`** to the stack folder, keeping `data/` and `.env`. Compare `.env` with the new
+   `.env.example` for settings added since.
+5. **Check the result before starting.** This prints the configuration with `.env` filled in:
+
+   ```sh
+   $A docker compose --project-directory <stack-folder> config | grep -v DEVENV_TOKEN
+   ```
+
+   `host_ip` and `published` under `ports`, and `DEVENV_HOST_IP`, `DEVENV_PORTS` and `DEVENV_PREVIEW_PORTS`
+   under `environment`, must be the values from step 2. Without the `grep`, the output **includes the
+   token**: don't paste it into a task, chat or log.
+6. **Start it:** `$A docker compose --project-directory <stack-folder> up -d --build`. Don't restart
    the Docker daemon.
-5. `$A docker ps` shows the manager as new and the dev containers with their old uptime.
+7. **Check the result after starting:**
+   - `$A docker compose --project-directory <stack-folder> ps` shows the manager on the same address and
+     port, and `healthy` (it can say `starting` for the first half minute);
+   - `$A docker ps --filter label=devenv.project` shows the dev containers with their old uptime and ports;
+   - `devenv_status`, called from Paperclip, answers.
+
+If a project shares host folders and its base image changed, also check
+[the folder's owner](#before-you-share-a-folder) after that project's next rebuild.
 
 To go back: restore `compose.yaml`, run `$A docker tag kb-devenv:previous kb-devenv:latest`, then
 `$A docker compose --project-directory <stack-folder> up -d --no-build`. An older manager ignores
